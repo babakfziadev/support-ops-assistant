@@ -1,22 +1,36 @@
 import os
+from pathlib import Path
+import sqlite3
 from typing import Literal
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
 
 from src.state import AgentState
-from src.tools import get_ticket_status, search_knowledge_base, send_customer_email
+from src.tools import (
+    get_ticket_status,
+    list_open_tickets,
+    search_knowledge_base,
+    send_customer_email,
+    update_ticket_status,
+)
 
 load_dotenv()
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+CHECKPOINT_DB_PATH = BASE_DIR / "data" / "checkpoints.db"
+
 SYSTEM_PROMPT = """You are a helpful, accurate Support & Operations Assistant.
 Use your tools whenever needed:
-- Use `search_knowledge_base` for FAQs, policies, billing/refund rules, and pricing plans.
+- Use `search_knowledge_base` for FAQs, policies, billing/refund rules, uploaded docs, and pricing plans.
 - Use `get_ticket_status` when asked about a specific ticket ID (e.g., TCK-1001).
+- Use `list_open_tickets` when asked about open, active, or unresolved tickets.
+- Use `update_ticket_status` when asked to change or resolve a ticket's status.
 - Use `send_customer_email` ONLY when the user explicitly asks to email or notify a customer, after gathering the necessary details (such as recipient email, subject, and message body).
 Be concise, clear, and truthful to the retrieved data."""
 
@@ -35,10 +49,22 @@ def _build_llm():
     )
 
 
-TOOLS = [search_knowledge_base, get_ticket_status, send_customer_email]
+TOOLS = [
+    search_knowledge_base,
+    get_ticket_status,
+    list_open_tickets,
+    update_ticket_status,
+    send_customer_email,
+]
 TOOLS_BY_NAME = {t.name: t for t in TOOLS}
-READ_TOOLS = [search_knowledge_base, get_ticket_status]
+READ_TOOLS = [search_knowledge_base, get_ticket_status, list_open_tickets, update_ticket_status]
 read_tool_node = ToolNode(READ_TOOLS)
+
+
+def create_sqlite_checkpointer(db_path: Path = CHECKPOINT_DB_PATH) -> SqliteSaver:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    return SqliteSaver(conn)
 
 
 def assistant_node(state: AgentState) -> dict:
@@ -74,7 +100,6 @@ def approval_gate_node(state: AgentState) -> Command[Literal["execute_email", "a
         "tool_call_id": target_call["id"],
     }
 
-    # توقف جریان تا کاربر در لایه اجرایی تصمیم بگیرد (approve یا reject)
     decision = interrupt(
         {
             "message": "Approval required before sending customer email.",

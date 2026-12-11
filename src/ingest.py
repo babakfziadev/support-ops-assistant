@@ -1,21 +1,92 @@
+import csv
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
-from langchain_community.document_loaders import CSVLoader, TextLoader
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCS_DIR = BASE_DIR / "data" / "docs"
+UPLOADS_DIR = BASE_DIR / "data" / "uploads"
 PRICING_CSV = BASE_DIR / "data" / "pricing.csv"
 CHROMA_DIR = BASE_DIR / "data" / "chroma_db"
 SQLITE_PATH = BASE_DIR / "data" / "support.db"
 COLLECTION_NAME = "support_knowledge"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+_SPLITTER = RecursiveCharacterTextSplitter(
+    chunk_size=500,
+    chunk_overlap=80,
+    separators=["\n## ", "\n- ", "\n", " ", ""],
+)
+
+
+def _get_embeddings() -> HuggingFaceEmbeddings:
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+
+
+def _load_text_documents(file_path: Path, doc_type: str) -> list[Document]:
+    content = file_path.read_text(encoding="utf-8")
+    if not content.strip():
+        return []
+    return [
+        Document(
+            page_content=content,
+            metadata={
+                "source": file_path.name,
+                "doc_type": doc_type,
+            },
+        )
+    ]
+
+
+def _load_csv_documents(file_path: Path, doc_type: str) -> list[Document]:
+    docs: list[Document] = []
+    with file_path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for idx, row in enumerate(reader):
+            formatted_row = "\n".join(
+                f"{k.strip()}: {str(v).strip()}"
+                for k, v in row.items()
+                if k is not None and v is not None
+            )
+            if formatted_row.strip():
+                docs.append(
+                    Document(
+                        page_content=formatted_row,
+                        metadata={
+                            "source": file_path.name,
+                            "doc_type": doc_type,
+                            "row_index": idx,
+                        },
+                    )
+                )
+    return docs
+
+
+def _load_pdf_documents(file_path: Path, doc_type: str) -> list[Document]:
+    reader = PdfReader(str(file_path))
+    docs: list[Document] = []
+    for page_num, page in enumerate(reader.pages):
+        text = (page.extract_text() or "").strip()
+        if text:
+            docs.append(
+                Document(
+                    page_content=text,
+                    metadata={
+                        "source": file_path.name,
+                        "doc_type": doc_type,
+                        "page": page_num + 1,
+                    },
+                )
+            )
+    return docs
 
 
 def load_markdown_docs() -> list[Document]:
@@ -24,36 +95,14 @@ def load_markdown_docs() -> list[Document]:
         return docs
 
     for md_file in sorted(DOCS_DIR.glob("*.md")):
-        loader = TextLoader(str(md_file), encoding="utf-8")
-        loaded = loader.load()
-        for doc in loaded:
-            doc.metadata["source"] = md_file.name
-            doc.metadata["doc_type"] = "faq_or_doc"
-        docs.extend(loaded)
+        docs.extend(_load_text_documents(md_file, doc_type="faq_or_doc"))
     return docs
 
 
 def load_pricing_rows() -> list[Document]:
     if not PRICING_CSV.exists():
         return []
-
-    loader = CSVLoader(file_path=str(PRICING_CSV), encoding="utf-8")
-    rows = loader.load()
-    pricing_docs: list[Document] = []
-
-    for idx, row in enumerate(rows):
-        # هر ردیف قیمت به صورت مستقل نگه داشته می‌شود تا پلن‌ها با هم ترکیب نشوند
-        pricing_docs.append(
-            Document(
-                page_content=row.page_content,
-                metadata={
-                    "source": PRICING_CSV.name,
-                    "doc_type": "pricing_plan",
-                    "row_index": idx,
-                },
-            )
-        )
-    return pricing_docs
+    return _load_csv_documents(PRICING_CSV, doc_type="pricing_plan")
 
 
 def init_sample_tickets_db() -> None:
@@ -71,6 +120,18 @@ def init_sample_tickets_db() -> None:
                 status TEXT NOT NULL,
                 priority TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sent_emails (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                to_email TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                body TEXT NOT NULL,
+                delivery_mode TEXT NOT NULL,
+                sent_at TEXT NOT NULL
             )
             """
         )
@@ -116,33 +177,58 @@ def init_sample_tickets_db() -> None:
         conn.close()
 
 
+def ingest_uploaded_file(file_name: str, file_bytes: bytes) -> int:
+    """Save an uploaded .md, .txt, .csv, or .pdf file and append chunks to ChromaDB."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(file_name).name
+    target_path = UPLOADS_DIR / safe_name
+    target_path.write_bytes(file_bytes)
+
+    suffix = target_path.suffix.lower()
+    if suffix in {".md", ".txt"}:
+        raw_docs = _load_text_documents(target_path, doc_type="uploaded_doc")
+        chunks = _SPLITTER.split_documents(raw_docs)
+    elif suffix == ".csv":
+        chunks = _load_csv_documents(target_path, doc_type="uploaded_csv")
+    elif suffix == ".pdf":
+        raw_docs = _load_pdf_documents(target_path, doc_type="uploaded_pdf")
+        chunks = _SPLITTER.split_documents(raw_docs)
+    else:
+        raise ValueError(f"Unsupported file type: {suffix}")
+
+    if not chunks:
+        return 0
+
+    vectorstore = Chroma(
+        persist_directory=str(CHROMA_DIR),
+        collection_name=COLLECTION_NAME,
+        embedding_function=_get_embeddings(),
+    )
+    vectorstore.add_documents(chunks)
+    return len(chunks)
+
+
 def ingest_all() -> None:
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
 
     markdown_docs = load_markdown_docs()
     pricing_docs = load_pricing_rows()
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=80,
-        separators=["\n## ", "\n- ", "\n", " ", ""],
-    )
-    split_markdown_docs = splitter.split_documents(markdown_docs)
+    split_markdown_docs = _SPLITTER.split_documents(markdown_docs)
 
     all_docs = split_markdown_docs + pricing_docs
     if not all_docs:
         raise ValueError("No documents found to ingest in data/docs or data/pricing.csv")
 
-    # پاکسازی ایندکس قبلی برای جلوگیری از تکرار رکوردها در اجرای مجدد
     if CHROMA_DIR.exists():
         for child in CHROMA_DIR.iterdir():
             if child.is_file():
                 child.unlink()
 
-    embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
     vectorstore = Chroma.from_documents(
         documents=all_docs,
-        embedding=embeddings,
+        embedding=_get_embeddings(),
         collection_name=COLLECTION_NAME,
         persist_directory=str(CHROMA_DIR),
     )
@@ -152,6 +238,7 @@ def ingest_all() -> None:
     print(f"Ingested {len(split_markdown_docs)} markdown chunks + {len(pricing_docs)} pricing rows.")
     print(f"Total documents in Chroma '{COLLECTION_NAME}': {vectorstore._collection.count()}")
     print(f"SQLite tickets DB initialized at: {SQLITE_PATH}")
+    print(f"Timestamp: {datetime.now(timezone.utc).isoformat()}")
 
 
 if __name__ == "__main__":
