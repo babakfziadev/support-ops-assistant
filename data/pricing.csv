@@ -1,0 +1,4 @@
+plan_id,plan_name,monthly_price_usd,yearly_price_usd,max_users,support_tier,notes
+starter,Starter,19,190,3,Standard,Best for small teams testing workflows
+pro,Pro,79,790,15,24/7 Priority,Includes higher rate limits and SLA escalation
+enterprise,Enterprise,299,2990,Unlimited,Dedicated + 24/7,Custom onboarding and security review
