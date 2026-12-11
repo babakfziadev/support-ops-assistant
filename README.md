@@ -19,17 +19,16 @@ A local-first, stateful AI Support & Operations Assistant built with **LangGraph
 
 ```mermaid
 flowchart LR
-    UI["Streamlit Web Dashboard\n(Chat + HITL + Ops Tabs)"] --> Graph["LangGraph StateGraph\n(SqliteSaver Checkpointer)"]
-    Graph --> Assistant["Assistant Node\n(ChatOpenAI / OpenAI-Compatible API)"]
-    Assistant -->|Read & Ops Tools| ReadTools["ToolNode\n(RAG, Ticket Lookup & Update)"]
-    Assistant -->|send_customer_email| Gate["Approval Gate\n(interrupt / resume)"]
-    Gate -->|Approved| ExecEmail["Execute Email Node\n(SQLite Outbox / Optional SMTP)"]
+    UI["Streamlit Web Dashboard\nChat + HITL + Ops Tabs"] --> Graph["LangGraph StateGraph\nSqliteSaver Checkpointing"]
+    Graph --> Assistant["Assistant Node\nChatOpenAI / OpenAI-Compatible API"]
+    Assistant -->|Read & Ops Tools| ReadTools["ToolNode\nRAG, Ticket Lookup & Update"]
+    Assistant -->|send_customer_email| Gate["Approval Gate\ninterrupt / resume"]
+    Gate -->|Approved| ExecEmail["Execute Email Node\nSQLite Outbox / Optional SMTP"]
     Gate -->|Rejected| Assistant
-
-    ReadTools --> Chroma["ChromaDB\n(all-MiniLM-L6-v2 Embeddings)"]
-    ReadTools --> SQLite["SQLite Ops DB\n(tickets & sent_emails)"]
+    ReadTools --> Chroma["ChromaDB\nall-MiniLM-L6-v2 Embeddings"]
+    ReadTools --> SQLite["SQLite Ops DB\ntickets & sent_emails"]
     ExecEmail --> SQLite
-    UI -->|Upload .md/.txt/.csv/.pdf| Ingest["Dynamic Ingestion\n(ingest_uploaded_file)"] --> Chroma
+    UI -->|Upload .md/.txt/.csv/.pdf| Ingest["Dynamic Ingestion\ningest_uploaded_file"] --> Chroma
 ```
 
 ---
