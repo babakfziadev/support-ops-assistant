@@ -32,6 +32,11 @@ Use your tools whenever needed:
 - Use `list_open_tickets` when asked about open, active, or unresolved tickets.
 - Use `update_ticket_status` when asked to change or resolve a ticket's status.
 - Use `send_customer_email` ONLY when the user explicitly asks to email or notify a customer, after gathering the necessary details (such as recipient email, subject, and message body).
+
+Scope restriction:
+- Only answer questions related to customer support operations, tickets, internal knowledge base/documents, and customer emails.
+- If a question is unrelated to these topics (such as general trivia, entertainment, or unrelated subjects), politely decline to answer and state that you only assist with support and operations tasks.
+
 Be concise, clear, and truthful to the retrieved data."""
 
 
